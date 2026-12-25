@@ -1,6 +1,9 @@
+import asyncio
+
+import edge_tts
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-import edge_tts
+from fastapi.responses import JSONResponse
 
 app = FastAPI()
 
@@ -11,6 +14,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+ATTEMPTS = 3          # fail hone par itni baar koshish
+ATTEMPT_TIMEOUT = 8   # ek koshish ke liye seconds
+
 
 def format_rate(rate_val):
     if not rate_val:
@@ -24,13 +31,31 @@ def format_rate(rate_val):
     except ValueError:
         return "+0%"
 
+
 async def generate_audio(text: str, voice: str, rate: str):
     communicate = edge_tts.Communicate(text, voice=voice, rate=rate)
     audio_chunks = bytearray()
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
             audio_chunks.extend(chunk["data"])
+    if not audio_chunks:
+        raise RuntimeError("Khali audio mila")
     return bytes(audio_chunks)
+
+
+async def generate_with_retry(text: str, voice: str, rate: str):
+    last_error = None
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return await asyncio.wait_for(generate_audio(text, voice, rate), ATTEMPT_TIMEOUT)
+        except Exception as error:
+            last_error = error
+            # Yeh line Vercel Logs mein dikhegi
+            print(f"TTS attempt {attempt} failed: {type(error).__name__}: {error} (chars={len(text)})", flush=True)
+            if attempt < ATTEMPTS:
+                await asyncio.sleep(0.5 * attempt)
+    raise last_error
+
 
 @app.api_route("/", methods=["GET", "POST"])
 @app.api_route("/tts", methods=["GET", "POST"])
@@ -56,7 +81,10 @@ async def tts_endpoint(request: Request):
         rate = format_rate(params.get("rate") or params.get("speed"))
 
     if not text.strip():
-        return {"status": "online", "engine": "SwarPath Edge-TTS Proxy"}
+        return {"status": "online", "engine": "SwarPath Edge-TTS Proxy", "version": 2}
 
-    audio_bytes = await generate_audio(text.strip(), voice, rate)
+    try:
+        audio_bytes = await generate_with_retry(text.strip(), voice, rate)
+    except Exception as error:
+        return JSONResponse({"error": f"{type(error).__name__}: {error}"}, status_code=502)
     return Response(content=audio_bytes, media_type="audio/mpeg")
