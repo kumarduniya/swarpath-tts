@@ -16,7 +16,6 @@ app.add_middleware(
 )
 
 ATTEMPTS = 3          # fail hone par itni baar koshish
-ATTEMPT_TIMEOUT = 8   # ek koshish ke liye seconds
 
 
 def format_rate(rate_val):
@@ -45,9 +44,10 @@ async def generate_audio(text: str, voice: str, rate: str):
 
 async def generate_with_retry(text: str, voice: str, rate: str):
     last_error = None
+    limit = 4 + len(text) / 100  # chhoti line ke liye kam intezaar, lambi ke liye zyada
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            return await asyncio.wait_for(generate_audio(text, voice, rate), ATTEMPT_TIMEOUT)
+            return await asyncio.wait_for(generate_audio(text, voice, rate), limit)
         except Exception as error:
             last_error = error
             # Yeh line Vercel Logs mein dikhegi
@@ -81,7 +81,7 @@ async def tts_endpoint(request: Request):
         rate = format_rate(params.get("rate") or params.get("speed"))
 
     if not text.strip():
-        return {"status": "online", "engine": "SwarPath Edge-TTS Proxy", "version": 2}
+        return {"status": "online", "engine": "SwarPath Edge-TTS Proxy", "version": 3}
 
     try:
         audio_bytes = await generate_with_retry(text.strip(), voice, rate)
